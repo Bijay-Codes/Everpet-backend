@@ -282,16 +282,58 @@ export async function adoptPet(req: AuthRequest, res: Response) {
     const { petId } = req.body;
     if (isNullorUndefined(petId))
         return sendErrorResponse(res, 401, 'Provide a pet id to adopt it');
+    const poolClient = await pool.connect();
 
-    const idOfAbandonedPets = await pool.query('SELECT pet_id FROM ownership_history WHERE user_id=$1 AND abandoned_at IS NULL', [userID]);
-    let isPreviousOwnerOfPet = false;
-    if (idOfAbandonedPets.rowCount === 1) {
-        isPreviousOwnerOfPet = idOfAbandonedPets.rows[0] === petId;
-    } else {
-        isPreviousOwnerOfPet = idOfAbandonedPets.rows.includes((ids: string) => ids === petId);
+    try {
+        await poolClient.query('BEGIN;')
+        const isUpForAdoption = await
+            poolClient.query('SELECT id from pets where id=$1 and current_owner_id is null', [petId]);
+        if (isUpForAdoption.rows.length <= 0) {
+            await poolClient.query('ROLLBACK;');
+            return sendErrorResponse(res, 409, 'This pet is not up for adoption');
+        }
+
+        const wasPreviousOwner = await
+            poolClient.query('select id from ownership_history where pet_id=$1 and user_id=$2', [petId, userID]);
+        if (wasPreviousOwner.rows.length >= 1) {
+            await poolClient.query('ROLLBACK;');
+            return sendErrorResponse(res, 403, 'Cannot adopt a already abandoned pet by you', 'You can only adopt pets abandoned by other people');
+        }
+
+        const userInfo = await
+            poolClient.query('SELECT username from users where id=$1', [userID]);
+        const usernameSnapshot = userInfo.rows[0].username;
+
+        await poolClient.query('INSERT INTO ownership_history (pet_id,user_id,username_snapshot) VALUES ($1,$2,$3) returning id', [petId, userID, usernameSnapshot]);
+
+        const updatedPet = await
+            poolClient.query('UPDATE pets SET current_owner_id=$1 where id=$2 AND current_owner_id is NUll RETURNING *', [userID, petId]);
+
+        if (updatedPet.rows.length === 0) {
+            await poolClient.query('ROLLBACK');
+            return sendErrorResponse(res, 409, 'The pet was already adopted by an diffrent user before you');
+        };
+
+        const formatedAsPetData = formatAsPetData(updatedPet.rows[0]);
+        const petInstance = new Pet(formatedAsPetData);
+        petInstance.applyTick();
+
+        if (petInstance.checkIsDead()) {
+            await poolClient.query('ROLLBACK;');
+            return sendErrorResponse(res, 409, 'The pet died before it could be adopted by you');
+        }
+
+        const petDataToSend = petInstance.getFormatedObject();
+
+        await poolClient.query('COMMIT;')
+        return res.status(200).json({ isSuccess: true, data: petDataToSend, err: null });
+    }
+    catch {
+        await poolClient.query('ROLLBACK');
+        return sendErrorResponse(res);
+    } finally {
+        poolClient.release();
     };
-    if (isPreviousOwnerOfPet)
-        return sendErrorResponse(res, 403, 'You have already abandoned this pet');
 };
 
 export async function playWith(req: AuthRequest, res: Response) {
@@ -329,6 +371,62 @@ export async function playWith(req: AuthRequest, res: Response) {
         return res.status(200).json({ isSuccess: true, data: petDataToSend, err: null });
     } catch {
         poolClient.query('Rollback');
+        return sendErrorResponse(res);
+    } finally {
+        poolClient.release();
+    };
+};
+
+export async function healPet(req: AuthRequest, res: Response) {
+    const { petId } = req.body;
+    const { userID } = req;
+    if (isNullorUndefined(petId))
+        return sendErrorResponse(res, 400, 'Pet id not provided');
+
+    const poolClient = await pool.connect();
+
+    try {
+        await poolClient.query('BEGIN');
+        const petsInfo = await
+            poolClient.query('Select * from pets where id=$1 AND current_owner_id=$2 AND is_sick=true AND is_healing=false FOR UPDATE', [petId, userID]);
+        if (petsInfo.rows.length <= 0) {
+            await poolClient.query('ROLLBACK');
+            return sendErrorResponse(res, 404, 'That pet may not exist or isnt sick or is already healing', 'Couldnt proceed further');
+        };
+
+        const petInstance = new Pet(formatAsPetData(petsInfo.rows[0]));
+        console.log(petInstance);
+        petInstance.applyTick();
+
+        const isDead = petInstance.checkIsDead();
+        if (!isDead) {
+            petInstance.startCureSickness();
+        };
+        const petDataToSend = petInstance.getFormatedObject();
+        const rawPetObj = convertToRawPetRows(petDataToSend);
+        const { columns, placeholders, values } = formatAsRows({ ...rawPetObj });
+        console.log(petDataToSend);
+        const petUpdated = await poolClient.query(`UPDATE pets
+        SET (${columns}) = ROW(${placeholders})
+        WHERE current_owner_id = $${values.length + 1}
+        AND id = $${values.length + 2} RETURNING *`,
+            [...values, userID, petId]);
+
+        if (isDead) {
+            await poolClient.query('COMMIT');
+            return sendErrorResponse(res, 409, 'The pet died before we could do anything');
+        };
+
+        if (!petUpdated.rows.length) {
+            await poolClient.query('Rollback;');
+            return sendErrorResponse(res, 404, 'The pet could not be updated in database please retry');
+        };
+
+        await poolClient.query('COMMIT');
+        return res.status(200).json({ isSuccess: true, data: petDataToSend, err: null });
+    } catch (err) {
+        console.log(err);
+        await poolClient.query('ROLLBACK');
         return sendErrorResponse(res);
     } finally {
         poolClient.release();
