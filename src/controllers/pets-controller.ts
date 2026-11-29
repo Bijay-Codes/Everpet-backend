@@ -395,7 +395,6 @@ export async function healPet(req: AuthRequest, res: Response) {
         };
 
         const petInstance = new Pet(formatAsPetData(petsInfo.rows[0]));
-        console.log(petInstance);
         petInstance.applyTick();
 
         const isDead = petInstance.checkIsDead();
@@ -405,7 +404,7 @@ export async function healPet(req: AuthRequest, res: Response) {
         const petDataToSend = petInstance.getFormatedObject();
         const rawPetObj = convertToRawPetRows(petDataToSend);
         const { columns, placeholders, values } = formatAsRows({ ...rawPetObj });
-        console.log(petDataToSend);
+
         const petUpdated = await poolClient.query(`UPDATE pets
         SET (${columns}) = ROW(${placeholders})
         WHERE current_owner_id = $${values.length + 1}
@@ -424,11 +423,50 @@ export async function healPet(req: AuthRequest, res: Response) {
 
         await poolClient.query('COMMIT');
         return res.status(200).json({ isSuccess: true, data: petDataToSend, err: null });
-    } catch (err) {
-        console.log(err);
+    } catch {
         await poolClient.query('ROLLBACK');
         return sendErrorResponse(res);
     } finally {
         poolClient.release();
+    };
+};
+
+export async function getDeadPets(req: AuthRequest, res: Response) {
+    const offset = Number(req.params.offset);
+    const limit = Number(req.params.limit);
+
+    if (!Number.isInteger(offset) || offset < 0 ||
+        !Number.isInteger(limit) || limit < 1 || limit > 50) {
+        return res.status(400).json({ error: "offset must be 0 or more, limit must be 1 to 50" });
+    }
+
+    try {
+        const result = await pool.query(`
+            SELECT
+                p.name,
+                p.species,
+                p.date_of_death - p.created_at AS age_at_death,
+                p.date_of_death,
+                p.reason_of_death,
+                COALESCE(cu.username, 'No Owner') AS current_owner,
+                array_agg(COALESCE(u.username, oh.username_snapshot) ORDER BY oh.adopted_at) AS all_owners
+            FROM pets p
+                LEFT JOIN users cu ON p.current_owner_id = cu.id
+                LEFT JOIN ownership_history oh ON p.id = oh.pet_id
+                LEFT JOIN users u ON u.id = oh.user_id
+            WHERE p.is_dead = true
+            GROUP BY p.id, cu.username
+            ORDER BY p.date_of_death DESC, p.id
+            OFFSET $1 LIMIT $2
+        `, [offset, limit]);
+
+        return res.status(200).json({
+            isSuccess: true,
+            data: result.rows,
+            err: null
+        });
+
+    } catch {
+        return sendErrorResponse(res);
     };
 };

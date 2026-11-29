@@ -369,7 +369,7 @@ export function createNewPet(InitialPetData: InitialPetData, ownerID: string) {
         is_sick: true,
         is_healing: false,
         is_dead: false,
-        sickness_started_at: new Date(),
+        sickness_started_at: null,
         sickness_lift_at: null,
         date_of_death: null,
         reason_of_death: null,

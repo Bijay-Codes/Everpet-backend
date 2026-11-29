@@ -30,9 +30,8 @@ create table pets(
     sickness_lift_at timestamptz,
     is_dead boolean not null default false,
     date_of_death timestamptz,
-    reason_of_death text,
-
-
+    reason_of_death text;
+    
     hp numeric(9,2) not null check(hp>=0),
     max_hp numeric(9,2) not null check(max_hp>=0),
     appetite numeric(5,2) not null default 0 check(appetite between 0 and 100),
@@ -69,7 +68,7 @@ create table ownership_history(
     id UUID primary key default gen_random_uuid(),
     -- unique identifier for each owner that ever owned the pet,
     -- used such that 1 pet can have multiple owners
-    -- one to many relationship
+      -- one to many relationship
 
     pet_id UUID not null references pets(id) on delete cascade,
     -- foreign key of the pet pulled from the pet table

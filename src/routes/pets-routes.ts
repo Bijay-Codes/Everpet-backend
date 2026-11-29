@@ -1,5 +1,5 @@
 import { requireAuth } from "../middleware/require-auth.js";
-import { getSingleUserPet, getMultipleUserPets, postPet, getStorePets, getCreateablePets, abandonPet, feedPet, playWith, adoptPet, healPet } from "../controllers/pets-controller.js";
+import { getSingleUserPet, getMultipleUserPets, postPet, getStorePets, getCreateablePets, abandonPet, feedPet, playWith, adoptPet, healPet, getDeadPets } from "../controllers/pets-controller.js";
 import { Router } from "express";
 
 const petRoutes = Router();
@@ -16,5 +16,6 @@ petRoutes.post('/feed', feedPet);
 petRoutes.post('/playwith', playWith);
 petRoutes.post('/adoptpet', adoptPet);
 petRoutes.post('/healpet', healPet);
+petRoutes.post('/graveyard/:offset/:limit', getDeadPets);
 
 export default petRoutes;
